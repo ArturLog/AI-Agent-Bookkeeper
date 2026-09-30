@@ -23,7 +23,7 @@ class StorageService:
         """
         prefix = f"{month_year}/"
         blobs = self._client.list_blobs(self._bucket, prefix=prefix)
-        
+
         for blob in blobs:
             if blob.name.endswith(f"/{file_name}"):
                 return blob.name

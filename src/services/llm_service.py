@@ -1,378 +1,203 @@
 import json
-import google.generativeai as genai
-from config import GEMINI_API_KEY
-import base64
 import datetime
+from google import genai
+from google.genai import types
+from config import GEMINI_API_KEY, SHIFT_HOURS, SHIFT_REPORT
 from utils.parser import parse_polish_date
 
+# Reports print after midnight when the shift closes; anything printed before this hour
+# belongs to the previous business day (e.g. "02 sierpnia 02:18" is the shift of 1 August).
+BUSINESS_DAY_START_HOUR = 6
 
-class LLMService:
-    """
-    Gemini LLM service for analyzing shift hours and shift reports.
-    """
-    
-    def __init__(self):
-        genai.configure(api_key=GEMINI_API_KEY)
-        self.model = genai.GenerativeModel('gemini-3-flash-preview')
-    
-    def analyze_shift_hours(self, content: bytes, prompt: str = None) -> dict:
-        """
-        Analyzes shift hours image using Gemini LLM with custom prompt.
-        
-        Args:
-            content: Image bytes
-            prompt: Custom prompt for shift hours analysis (optional, uses default if not provided)
-        
-        Returns:
-            dict with structure:
-            {
-                'type': 'shift-hours',
-                'name': 'Employee Name',
-                'month': 'Month',
-                'year': 'Year',
-                'data': [
-                    {'day': int, 'hours_raw': str, 'hours_decimal': float},
-                    ...
-                ]
-            }
-        """
-        try:
-            image_base64 = base64.standard_b64encode(content).decode('utf-8')
-            
-            prompt = self._get_default_shift_hours_prompt()
-            
-            response = self.model.generate_content([
-                {
-                    "mime_type": "image/jpeg",
-                    "data": image_base64,
-                },
-                prompt
-            ])
-            
-            response_text = response.text
-            print(f"LLM Response for hours: {response_text[:200]}")
-            
-            result = self._parse_shift_hours_response(response_text)
-            return result
-            
-        except Exception as e:
-            print(f"Error analyzing shift hours with Gemini: {e}")
-            return {
-                'type': 'shift-hours',
-                'name': 'UNKNOWN_EMPLOYEE',
-                'month': 'Unknown',
-                'year': 'Unknown',
-                'data': []
-            }
-    
-    def analyze_shift_report(self, content: bytes, prompt: str = None) -> dict:
-        """
-        Analyzes shift report image using Gemini LLM with custom prompt.
-        
-        Args:
-            content: Image bytes
-            prompt: Custom prompt for report analysis (optional, uses default if not provided)
-        
-        Returns:
-            dict with structure:
-            {
-                'type': 'shift-report',
-                'netto_8': float,
-                'netto_23': float,
-                'netto_sum': float,
-                'tips': float,
-                'date': datetime,
-                'date_str': str
-            }
-        """
-        try:
-            image_base64 = base64.standard_b64encode(content).decode('utf-8')
-            
-            prompt = self._get_default_shift_report_prompt()
-            
-            response = self.model.generate_content([
-                {
-                    "mime_type": "image/jpeg",
-                    "data": image_base64,
-                },
-                prompt
-            ])
-            
-            response_text = response.text
-            print(f"LLM Response for report: {response_text[:200]}")
-            
-            result = self._parse_shift_report_response(response_text)
-            return result
-            
-        except Exception as e:
-            print(f"Error analyzing shift report with Gemini: {e}")
-            return {
-                'type': 'shift-report',
-                'netto_8': 0.0,
-                'netto_23': 0.0,
-                'netto_sum': 0.0,
-                'tips': 0.0,
-                'date': None,
-                'date_str': 'Unknown'
-            }
-    
-    def _get_default_shift_report_prompt(self) -> str:
-        """
-        Default prompt for shift report analysis.
-        User should override this with their custom prompt.
-        """
-        return """You are extracting data from a Polish shift report / cash register shift summary.
+SHIFT_REPORT_PROMPT = """You are extracting data from a photo of a Polish end-of-day cash register report.
 
-    Your task:
-    Read the image carefully and return ONLY valid JSON in exactly this structure:
-    {
-    "netto_8": number,
-    "netto_23": number,
-    "tips": number,
-    "date": "YYYY-MM-DD HH:MM",
-    "date_str": "human readable date"
-    }
+Your task:
+Read the image carefully and return ONLY valid JSON in exactly this structure:
+{
+  "netto_8": number,
+  "netto_23": number,
+  "tips": number,
+  "date": "YYYY-MM-DD HH:MM",
+  "date_str": "human readable date"
+}
 
-    Rules:
-    1. The image may be rotated, skewed, partially cropped, low quality, or photographed at an angle. Mentally rotate and interpret it before extracting data.
-    2. This is usually a Polish report. Common labels include:
-    - "Stawka" = VAT rate
-    - "Netto" = net amount
-    - "Suma końcowa" = final sum
-    - "sobota", "niedziela", etc. = weekday/date text
-    3. Extract "netto_23" from the row where VAT rate is 23% and use the value from the "Netto" column.
-    4. Extract "netto_8" from the row where VAT rate is 8% and use the value from the "Netto" column.
-    5. Extract "tips" from the sales/category section, NOT from VAT summary.
-    - Tips are the value from the row labeled "GG - USŁUGI".
-    - OCR may show this as variants such as:
-        "GG - USLUGI", "GG-USLUGI", "GG USŁUGI", "GG USLUGI"
-    - If that row is present, use its amount as tips.
-    6. The date is usually near the bottom of the report and may look like:
-    "sobota, 28 marca 2026 01:44"
-    Convert it to:
-    - "date": "2026-03-28 01:44"
-    - "date_str": the original human-readable date text as seen on the report
-    7. Numbers use Polish formatting, e.g.:
-    - "6 376,85 zł" -> 6376.85
-    - "16 825,20 zł" -> 16825.20
-    - "463,00 zł" -> 463.00
-    8. Return numeric fields as JSON numbers, not strings.
-    9. Ignore currency symbols and unrelated fields like VAT tax amounts, guest count, receipt count, or total sales unless needed to find the target values.
-    10. If multiple similar values appear, prefer:
-        - VAT rows for netto_8 and netto_23
-        - "GG - USŁUGI" row for tips
-        - bottom printed timestamp for date
-    11. Return ONLY raw JSON. No markdown, no comments, no explanation.
+Rules:
+1. The image may be rotated, skewed, partially cropped, low quality, shadowed, or photographed at an angle. Mentally rotate and interpret it before extracting data.
+2. The photo often shows SEVERAL reports lying on top of each other. Extract data from ONE report only: the main report in the foreground whose VAT summary table ("Stawka / VAT / Netto") and printed date line are fully visible. Ignore every other report, even if some of its values or its date are readable at the edges or underneath. All four values must come from that same report.
+3. Common labels:
+   - "Stawka" = VAT rate
+   - "Netto" = net amount
+   - "Suma końcowa" = final sum
+   - "poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela" = weekday
+4. "netto_23": the "Netto" column value in the VAT summary row with rate 23%.
+5. "netto_8": the "Netto" column value in the VAT summary row with rate 8%.
+   - The report is printed on continuous paper and may break across pages: the 8% row can appear below a repeated page header ("Od  Sprzedaż  Op.Kasowe"). It still belongs to the same VAT summary.
+   - If the report truly has no 8% row, use 0.
+6. "tips": the amount in the row "GG - USŁUGI" of the sales group table ("Grupa / Obrót Razem"), NOT from the VAT summary.
+   - OCR variants: "GG - USLUGI", "GG-USLUGI", "GG USŁUGI", "GG USLUGI".
+   - If that row is not present in the main report, use 0.
+7. The date is the printed line directly below the VAT summary, e.g. "sobota, 28 marca 2026 01:44". Convert it to:
+   - "date": "2026-03-28 01:44"
+   - "date_str": the original text as printed on the report
+8. Numbers use Polish formatting: "6 376,85 zł" -> 6376.85, "16 825,20 zł" -> 16825.20, "463,00 zł" -> 463.00.
+9. Ignore VAT tax amounts, guest count ("Il.gości"), receipt count ("Il.rach."), payment totals ("KARTA", "GOTÓWKA", "GRATIS"), and small thermal receipts titled "Raport X".
+10. Return numeric fields as JSON numbers, not strings. Return ONLY raw JSON. No markdown, no comments, no explanation.
 
-    Example of expected output:
-    {"netto_8": 6376.85, "netto_23": 16825.20, "tips": 463.0, "date": "2026-03-28 01:44", "date_str": "sobota, 28 marca 2026 01:44"}"""
-        
-def _get_default_shift_hours_prompt(self) -> str:
-    """
-    Default prompt for shift hours analysis.
-    User should override this with their custom prompt.
-    """
-    return """You are extracting data from a handwritten Polish employee shift-hours sheet.
+Example of expected output:
+{"netto_8": 6376.85, "netto_23": 16825.20, "tips": 463.0, "date": "2026-03-28 01:44", "date_str": "sobota, 28 marca 2026 01:44"}"""
+
+SHIFT_HOURS_PROMPT = """You are extracting data from a photo of a handwritten Polish monthly employee work-time sheet.
 
 Your task:
 Read the image carefully and return ONLY valid JSON in exactly this structure:
 {
   "name": "Employee full name",
-  "month": "Month name or number",
+  "month": 8,
   "year": 2026,
+  "total_raw": "raw text of the Razem total",
+  "total_decimal": 0.0,
   "data": [
     {"day": 1, "hours_raw": "raw hours text", "hours_decimal": 0.0}
   ]
 }
 
 Rules:
-1. The image may be rotated, skewed, photographed at an angle, low quality, partially cropped, or handwritten. Mentally rotate and interpret it before extracting data.
-2. This is usually a Polish monthly work-time sheet. Common labels include:
+1. The image may be rotated (often 90 degrees), skewed, shadowed, photographed at an angle, or low quality. Mentally rotate and interpret it before extracting data.
+2. Labels:
    - "Rok" = year
    - "Miesiąc" = month
    - "Imię i Nazwisko" = employee full name
-   - "Rozpoczęcie pracy" = work start time
-   - "Zakończenie pracy" = work end time
+   - "Stanowisko" = job position (ignore)
+   - "Dzień m-ca" = day of month
+   - "Rozpoczęcie pracy" = start time, "Zakończenie pracy" = end time
    - "Ilość godzin" = worked hours
+   - "Notatka" = note, "Podpis" = signature
    - "Razem" = total
-3. Extract:
-   - "name" from the "Imię i Nazwisko" field
-   - "month" from the "Miesiąc" field
-   - "year" from the "Rok" field as a number
-4. For daily work data, read the row for each calendar day shown on the sheet.
-5. Use ONLY the "Ilość godzin" column as the source for daily hours.
-   - Do NOT calculate hours from start/end times unless "Ilość godzin" is missing and the value is still clearly inferable.
-   - Prefer the written hours value exactly as recorded in the hours column.
-6. For each day:
-   - "day" = day number
-   - "hours_raw" = raw text from the "Ilość godzin" cell for that day
-   - "hours_decimal" = normalized decimal number of hours
-7. Normalize Polish handwritten hour formats:
-   - "8" -> 8.0
-   - "8,5" -> 8.5
-   - "8.5" -> 8.5
-   - "8h 30m" or equivalent -> 8.5
-8. Special interpretation rule for this kind of sheet:
-   - In handwritten "Ilość godzin" cells, values that look like fractions with a slash are often actually hour-minute notation written with a slash instead of a separator.
-   - Examples:
-     - "11/25" means 11h 25m
-     - "7/10" means 7h 10m
-   - Convert such values to decimal hours:
-     - 7h 27m -> 7.45
-     - 11h 25m -> 11.42
-     - 7h 10m -> 7.17
-   - Keep "hours_raw" as seen on the page, but put the normalized decimal in "hours_decimal"
-9. If a row has no work hours, a dash, is blank, or clearly indicates no shift:
-   - include that day with:
-     - "hours_raw": ""
-     - "hours_decimal": 0.0
-10. Include all days visible on the sheet, typically 1 through 31, in order.
-11. Ignore notes from the "Notatka" column unless they help disambiguate whether a shift exists.
-12. Ignore signatures, totals, handwritten comments outside the daily rows, and bottom summaries unless needed to interpret a specific day.
-13. If a field is unclear, choose the most likely reading based on sheet structure and handwriting consistency across nearby rows.
+3. "name": from "Imię i Nazwisko", as written.
+4. "month": the month as a NUMBER 1-12. The field may be a Polish month name in any case or grammatical form ("sierpień", "SIERPIEN", "Sierpnia", "lipiec", "LIPIEC") or a Roman numeral ("VII" = 7, "VIII" = 8).
+   Polish months: styczeń 1, luty 2, marzec 3, kwiecień 4, maj 5, czerwiec 6, lipiec 7, sierpień 8, wrzesień 9, październik 10, listopad 11, grudzień 12.
+5. "year": from "Rok", as a number.
+6. Use ONLY the "Ilość godzin" column as the source for daily hours. Do NOT calculate hours from start/end times unless the "Ilość godzin" cell is empty while start and end times are clearly filled in.
+7. Different employees write hours in different notations. Decide per value:
+   - Comma or dot = DECIMAL hours: "14,75" -> 14.75, "12,5h" -> 12.5, "13.25" -> 13.25, "8" -> 8.0.
+   - Colon = hours:minutes: "13:16" -> 13h16m -> 13.27, "10:37" -> 10.62, "6:30" -> 6.5.
+   - Raised/superscript minutes written above and after the hours (like "11³⁸"), or a slash ("11/38"), or a space ("11 38") = hours and minutes: "11³⁸" -> 11.63, "12³⁰" -> 12.5, "11¹⁵" -> 11.25.
+     Tall handwritten "1" strokes can look like slashes; "1138" with smaller raised "38" means 11h38m.
+   - Explicit units: "13h 15min" -> 13.25, "8h 30m" -> 8.5, "14h" -> 14.0.
+   Convert minutes to decimal hours as minutes/60, rounded to 2 decimals.
+   Put the text as seen (use "/" for raised minutes, e.g. "11/38") in "hours_raw" and the converted number in "hours_decimal".
+8. Crossed-out or scribbled-over values do not count. If a crossed-out cell has a corrected value written next to it (above, beside, or in the "Notatka" column for that day), use the correction. If there is no correction, the day has 0 hours.
+9. If a row has no work hours, a dash, is blank, or clearly indicates no shift: "hours_raw": "", "hours_decimal": 0.0.
+10. Include all days 1 through 31 in order.
+11. Ignore notes in "Notatka" (e.g. "zapomniałam się zalogować", "Remanent") except as allowed in rule 8, signatures, and handwritten running subtotals written in the margins outside the table (e.g. "85h22m", "68,25h").
+12. "total_raw" / "total_decimal": the value in the "Razem" cell as written, converted with rule 7. If it is crossed out and rewritten nearby, use the rewritten value. If there is no total, use "" and 0.0.
+13. If a value is unclear, choose the most likely reading based on the sheet structure, the start/end times on the same row, and handwriting consistency across nearby rows.
 14. Return ONLY raw JSON. No markdown, no comments, no explanation.
 
 Example output:
 {
   "name": "BOŻENA LAMBOJ",
-  "month": "MARZEC",
+  "month": 3,
   "year": 2026,
+  "total_raw": "243,85",
+  "total_decimal": 243.85,
   "data": [
     {"day": 1, "hours_raw": "", "hours_decimal": 0.0},
-    {"day": 2, "hours_raw": "3", "hours_decimal": 3.0},
+    {"day": 2, "hours_raw": "14,75", "hours_decimal": 14.75},
     {"day": 3, "hours_raw": "11/27", "hours_decimal": 11.45}
   ]
 }"""
-    
-    def _parse_shift_hours_response(self, response_text: str) -> dict:
+
+
+class LLMService:
+    """
+    Gemini LLM service for analyzing shift hours and shift reports.
+    Raises ValueError when the image can't be turned into usable data.
+    """
+
+    def __init__(self):
+        self.client = genai.Client(
+            api_key=GEMINI_API_KEY,
+            http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=6, initial_delay=5, max_delay=60))
+        )
+        self.model = 'gemini-3-flash-preview'
+        self.config = types.GenerateContentConfig(
+            response_mime_type="application/json",
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True)
+        )
+
+    def _ask(self, content: bytes, prompt: str) -> dict:
+        response = self.client.models.generate_content(
+            model=self.model,
+            contents=[types.Part.from_bytes(data=content, mime_type="image/jpeg"), prompt],
+            config=self.config
+        )
+        print(f"LLM Response: {response.text[:200]}")
+        # raw_decode tolerates trailing junk after the JSON object, which the model occasionally emits
+        data, _ = json.JSONDecoder().raw_decode(response.text.strip())
+        if not isinstance(data, dict):
+            raise ValueError(f"LLM returned {type(data).__name__}, expected JSON object")
+        return data
+
+    def analyze_shift_hours(self, content: bytes) -> dict:
         """
-        Parses LLM response for shift hours.
+        Returns {'type': 'shift-hours', 'name', 'month': int, 'year': int, 'total': float,
+                 'data': [{'day': int, 'hours_raw': str, 'hours_decimal': float}, ...]}
         """
+        data = self._ask(content, SHIFT_HOURS_PROMPT)
+        days = [
+            {
+                'day': int(d['day']),
+                'hours_raw': str(d.get('hours_raw') or ''),
+                'hours_decimal': float(d.get('hours_decimal') or 0.0)
+            }
+            for d in data.get('data') or []
+        ]
+        name = ' '.join((data.get('name') or '').split()).title()
+        if not name or not any(d['hours_decimal'] for d in days):
+            raise ValueError(f"shift-hours sheet unreadable (name={name!r}, days with hours={sum(1 for d in days if d['hours_decimal'])})")
         try:
-            json_str = self._extract_json(response_text)
-            data = json.loads(json_str)
-            
-            return {
-                'type': 'shift-hours',
-                'name': data.get('name', 'UNKNOWN_EMPLOYEE'),
-                'month': data.get('month', 'Unknown'),
-                'year': data.get('year', 'Unknown'),
-                'data': data.get('data', [])
-            }
-        except Exception as e:
-            print(f"Error parsing shift hours response: {e}")
-            return {
-                'type': 'shift-hours',
-                'name': 'UNKNOWN_EMPLOYEE',
-                'month': 'Unknown',
-                'year': 'Unknown',
-                'data': []
-            }
-    
-    def _parse_shift_report_response(self, response_text: str) -> dict:
+            month, year = int(data.get('month')), int(data.get('year'))
+        except (TypeError, ValueError):
+            raise ValueError(f"shift-hours sheet month/year unreadable (month={data.get('month')!r}, year={data.get('year')!r})")
+        return {
+            'type': SHIFT_HOURS,
+            'name': name,
+            'month': month,
+            'year': year,
+            'total': float(data.get('total_decimal') or 0.0),
+            'data': days
+        }
+
+    def analyze_shift_report(self, content: bytes) -> dict:
         """
-        Parses LLM response for shift report.
+        Returns {'type': 'shift-report', 'netto_8', 'netto_23', 'netto_sum', 'tips',
+                 'date': business-day datetime, 'date_str': printed date text}
         """
-        
+        data = self._ask(content, SHIFT_REPORT_PROMPT)
+        date_str = data.get('date_str') or ''
         try:
-            json_str = self._extract_json(response_text)
-            data = json.loads(json_str)
-            
-            date_str = data.get('date_str', 'Unknown')
-            report_date = None
-            if date_str and date_str != 'Unknown':
-                report_date = parse_polish_date(date_str)
-            
-            return {
-                'type': 'shift-report',
-                'netto_8': float(data.get('netto_8', 0.0)),
-                'netto_23': float(data.get('netto_23', 0.0)),
-                'netto_sum': round(float(data.get('netto_8', 0.0)) + float(data.get('netto_23', 0.0)), 2),
-                'tips': float(data.get('tips', 0.0)),
-                'date': report_date,
-                'date_str': date_str
-            }
-        except Exception as e:
-            print(f"Error parsing shift report response: {e}")
-            return {
-                'type': 'shift-report',
-                'netto_8': 0.0,
-                'netto_23': 0.0,
-                'netto_sum': 0.0,
-                'tips': 0.0,
-                'date': None,
-                'date_str': 'Unknown'
-            }
-    
-    def _extract_json(self, text: str) -> str:
-        """
-        Extracts JSON from text, handling markdown code blocks.
-        """
-        if '```json' in text:
-            start = text.find('```json') + 7
-            end = text.find('```', start)
-            if end > start:
-                return text[start:end].strip()
-        elif '```' in text:
-            start = text.find('```') + 3
-            end = text.find('```', start)
-            if end > start:
-                return text[start:end].strip()
-        
-        try:
-            start = text.find('{')
-            end = text.rfind('}')
-            if start >= 0 and end > start:
-                return text[start:end+1]
-        except:
-            pass
-        
-        return text
-    
-    def set_custom_prompts(self, shift_hours_prompt: str = None, shift_report_prompt: str = None):
-        """
-        Allows setting custom prompts for analysis.
-        Can be called after initialization to override defaults.
-        """
-        if shift_hours_prompt:
-            self._shift_hours_prompt = shift_hours_prompt
-        if shift_report_prompt:
-            self._shift_report_prompt = shift_report_prompt
-    
-    def _get_default_shift_hours_prompt(self) -> str:
-        """Returns custom or default shift hours prompt."""
-        if hasattr(self, '_shift_hours_prompt'):
-            return self._shift_hours_prompt
-        return self.__get_default_shift_hours_prompt_template()
-    
-    def _get_default_shift_report_prompt(self) -> str:
-        """Returns custom or default shift report prompt."""
-        if hasattr(self, '_shift_report_prompt'):
-            return self._shift_report_prompt
-        return self.__get_default_shift_report_prompt_template()
-    
-    def __get_default_shift_hours_prompt_template(self) -> str:
-        """Default template for shift hours."""
-        return """Analyze this shift hours sheet and extract the following information in JSON format only:
-{
-    "name": "Employee full name",
-    "month": "Month name or number",
-    "year": "Year as 4-digit number",
-    "data": [
-        {"day": 1, "hours_raw": "raw text", "hours_decimal": 8.5},
-        {"day": 2, "hours_raw": "raw text", "hours_decimal": 8.0}
-    ]
-}
-Return ONLY valid JSON."""
-    
-    def __get_default_shift_report_prompt_template(self) -> str:
-        """Default template for shift report."""
-        return """Analyze this shift report and extract financial data in JSON format:
-{
-    "netto_8": 1000.50,
-    "netto_23": 500.25,
-    "tips": 100.00,
-    "date": "2026-04-03 21:30",
-    "date_str": "3 kwietnia 2026 21:30"
-}
-Return ONLY valid JSON."""
+            printed = datetime.datetime.strptime(str(data.get('date')), "%Y-%m-%d %H:%M")
+        except ValueError:
+            printed = parse_polish_date(date_str)
+        if printed is None:
+            raise ValueError(f"shift-report date unreadable (date={data.get('date')!r}, date_str={date_str!r})")
+
+        netto_8 = float(data.get('netto_8') or 0.0)
+        netto_23 = float(data.get('netto_23') or 0.0)
+        return {
+            'type': SHIFT_REPORT,
+            'netto_8': netto_8,
+            'netto_23': netto_23,
+            'netto_sum': round(netto_8 + netto_23, 2),
+            'tips': float(data.get('tips') or 0.0),
+            'date': business_date(printed),
+            'date_str': date_str or printed.strftime("%Y-%m-%d %H:%M")
+        }
+
+
+def business_date(printed: datetime.datetime) -> datetime.datetime:
+    """Report printed after midnight closes the previous day's shift."""
+    if printed.hour < BUSINESS_DAY_START_HOUR:
+        return printed - datetime.timedelta(days=1)
+    return printed

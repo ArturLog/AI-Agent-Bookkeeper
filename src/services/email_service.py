@@ -8,9 +8,7 @@ from config import SMTP_SERVER, SMTP_PORT, SENDER_EMAIL, RECEIVER_EMAIL, EMAIL_P
 class EmailService:
     @staticmethod
     def send_email(subject: str, message_body: str) -> None:
-        """
-        General purpose email sender for notifications and errors.
-        """
+        """Sends an HTML notification. Never raises: a mail failure must not hide the pipeline result."""
         if not all([SMTP_SERVER, SMTP_PORT, SENDER_EMAIL, RECEIVER_EMAIL, EMAIL_PASSWORD]):
             print("CRITICAL: Email configuration missing in environment variables.")
             return
@@ -34,10 +32,12 @@ class EmailService:
             </html>
             """
 
-            mime_text = MIMEText(html, 'html')
-            msg.attach(mime_text)
+            msg.attach(MIMEText(html, 'html'))
 
-            with smtplib.SMTP_SSL(SMTP_SERVER, SMTP_PORT) as server:
+            smtp_cls = smtplib.SMTP_SSL if SMTP_PORT == 465 else smtplib.SMTP
+            with smtp_cls(SMTP_SERVER, SMTP_PORT, timeout=30) as server:
+                if SMTP_PORT != 465:
+                    server.starttls()
                 server.login(SENDER_EMAIL, EMAIL_PASSWORD)
                 server.send_message(msg)
             print(f"Email notification sent: {subject}")
