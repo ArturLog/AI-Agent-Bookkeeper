@@ -73,13 +73,13 @@ cp example.env .env
 4. Create a virtual environment
 
 ```bash
-python -m venv .venv
+python3 -m venv .venv
 ```
 
 5. Activate the virtual environment
 
 ```bash
-.venv\Scripts\activate
+. .venv\bin\activate
 ```
 
 6. Install dependencies

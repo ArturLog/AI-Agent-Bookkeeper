@@ -124,6 +124,7 @@ resource "google_storage_bucket" "source_bucket" {
 data "archive_file" "source_zip" {
   type        = "zip"
   source_dir  = "${path.module}/../src"
+  excludes    = [".env", ".venv/**", "**/__pycache__/**"]
   output_path = "${path.module}/function.zip"
 }
 
@@ -154,7 +155,7 @@ resource "google_cloudfunctions2_function" "reminder_function" {
   service_config {
     max_instance_count = 1
     available_memory   = "256M"
-    timeout_seconds    = 60
+    timeout_seconds    = 1800
     service_account_email = google_service_account.agent_sa.email
 
     environment_variables = {
@@ -197,7 +198,7 @@ resource "google_cloud_scheduler_job" "monthly_trigger" {
   description      = "Triggers monthly reminder on 1st of month at 9am"
   schedule         = "0 9 1 * *"
   time_zone        = "America/Chicago"
-  attempt_deadline = "320s"
+  attempt_deadline = "1800s"
 
   http_target {
     http_method = "POST"
