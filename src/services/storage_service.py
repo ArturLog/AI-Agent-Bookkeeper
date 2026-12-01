@@ -21,11 +21,6 @@ class StorageService:
         Searches for a specific filename within a month's prefix in GCS.
         Returns the full GCS path if found, otherwise None.
         """
-        prefix = f"{month_year}/"
-        blobs = self._client.list_blobs(self._bucket, prefix=prefix)
-
-        for blob in blobs:
-            if blob.name.endswith(f"/{file_name}"):
-                return blob.name
-        return None
+        blob = next(iter(self._client.list_blobs(self._bucket, match_glob=f"{month_year}/*/{file_name}")), None)
+        return blob.name if blob else None
 

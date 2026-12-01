@@ -121,10 +121,7 @@ class LLMService:
             http_options=types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=6, initial_delay=5, max_delay=60))
         )
         self.model = 'gemini-3-flash-preview'
-        self.config = types.GenerateContentConfig(
-            response_mime_type="application/json",
-            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True)
-        )
+        self.config = types.GenerateContentConfig(response_mime_type="application/json")
 
     def _ask(self, content: bytes, prompt: str) -> dict:
         response = self.client.models.generate_content(

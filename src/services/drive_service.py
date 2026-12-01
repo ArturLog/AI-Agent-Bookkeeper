@@ -11,11 +11,18 @@ class DriveService:
 
     def list_images(self) -> list:
         """Lists non-trashed images in the folder, including HEIC uploaded without an image mime type."""
-        results = self._service.files().list(
-            q=f"'{GOOGLE_DRIVE_FOLDER_ID}' in parents and trashed = false and (mimeType contains 'image/' or mimeType='image/heic' or name contains '.heic')",
-            fields="files(id, name, mimeType)"
-        ).execute()
-        return results.get('files', [])
+        files, token = [], None
+        while True:
+            results = self._service.files().list(
+                q=f"'{GOOGLE_DRIVE_FOLDER_ID}' in parents and trashed = false and (mimeType contains 'image/' or mimeType='image/heic' or name contains '.heic')",
+                fields="nextPageToken, files(id, name, mimeType, md5Checksum)",
+                pageSize=1000,
+                pageToken=token
+            ).execute()
+            files += results.get('files', [])
+            token = results.get('nextPageToken')
+            if not token:
+                return files
 
     def download_file(self, file_id: str) -> bytes:
         request = self._service.files().get_media(fileId=file_id)

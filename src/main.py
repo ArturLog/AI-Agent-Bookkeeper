@@ -1,11 +1,18 @@
 import datetime
 import itertools
 import os
+import sys
+from difflib import SequenceMatcher
 import functions_framework
 from dateutil.relativedelta import relativedelta
-from config import validate_config, SHIFT_HOURS, SHIFT_REPORT, SPREADSHEET_ID
+from config import validate_config, SHIFT_HOURS, SHIFT_REPORT, UNCATEGORIZED, SPREADSHEET_ID
 from services import DriveService, VisionService, LLMService, StorageService, EmailService, SheetsService
+from services.llm_service import BUSINESS_DAY_START_HOUR
+from services.vision_service import strip_polish
 from utils.parser import to_jpeg
+
+WEEKDAYS = ['poniedzialek', 'wtorek', 'sroda', 'czwartek', 'piatek', 'sobota', 'niedziela']
+
 
 class PipelineProcessor:
     """
@@ -31,9 +38,14 @@ class PipelineProcessor:
             return []
 
         all_results = []
+        seen = set()  # the same photo is often uploaded to Drive twice
 
         for file in files:
             file_id, file_name = file['id'], file['name']
+            checksum = file.get('md5Checksum') or file_id
+            if checksum in seen:
+                print(f"Skipping duplicate upload: {file_name}")
+                continue
             print(f"Processing: {file_name}")
 
             try:
@@ -41,7 +53,8 @@ class PipelineProcessor:
                 upload_filename = os.path.splitext(file_name)[0].lower() + '.jpeg'
                 existing_path = self.storage.find_file_in_month(upload_filename, self.month_year)
 
-                if existing_path:
+                # An uncategorized archive copy gets another Vision pass instead of staying unrecognized forever
+                if existing_path and f"/{UNCATEGORIZED}/" not in existing_path:
                     print(f"File {file_name} already exists in GCS at: {existing_path}. Skipping classification/upload.")
                     category = existing_path.split('/')[1]
                 else:
@@ -59,6 +72,8 @@ class PipelineProcessor:
                     self.failed.append((file_name, "not recognized as shift report or hours sheet"))
                     continue
 
+                seen.add(checksum)  # only after a successful read, so a failed copy still lets its duplicate try
+                result['file'] = file_name
                 issue, keep = self._check(result)
                 if issue:
                     self.failed.append((file_name, issue))
@@ -76,6 +91,9 @@ class PipelineProcessor:
         target = (self.target.year, self.target.month)
         if result['type'] == SHIFT_REPORT:
             if (result['date'].year, result['date'].month) != target:
+                misread = result['date'].year
+                if result['date'].month == self.target.month and fix_misread_year(result, self.target.year):
+                    return f"report for {result['date']:%Y-%m-%d} was read as year {misread} - corrected, please verify", True
                 return f"report is for {result['date']:%Y-%m-%d}, not {self.month_year} - skipped", False
         else:
             if (result['year'], result['month']) != target:
@@ -86,15 +104,16 @@ class PipelineProcessor:
         return '', True
 
 
-def run_pipeline():
-    """Processes the previous month and writes its sheet. Returns (sheet_name, reports, hours_data, failed)."""
+def run_pipeline(target: datetime.datetime = None):
+    """Processes target's month (default: previous month) and writes its sheet. Returns (sheet_name, reports, hours_data, failed)."""
     validate_config()
-    target = datetime.datetime.now() - relativedelta(months=1)
+    target = target or datetime.datetime.now() - relativedelta(months=1)
     processor = PipelineProcessor(target)
     sheet_name = processor.month_year
     results = processor.run()
 
     hours_data = [r for r in results if r['type'] == SHIFT_HOURS]
+    processor.failed += merge_names(hours_data)
     reports = sorted((r for r in results if r['type'] == SHIFT_REPORT), key=lambda r: r['date'])
     print(f"Processed {len(hours_data)} shift-hours files and {len(reports)} shift-reports. Failed: {len(processor.failed)}")
 
@@ -102,6 +121,45 @@ def run_pipeline():
         SheetsService(SPREADSHEET_ID).update_monthly_sheet(sheet_name, reports, hours_data)
 
     return sheet_name, reports, hours_data, processor.failed
+
+
+def fix_misread_year(report: dict, year: int) -> bool:
+    """
+    Moves a report to `year` when its printed weekday fits that year, i.e. the faded year digits were misread ('2020').
+    A real report from the same month of another year has a different weekday and is left alone.
+    """
+    try:
+        date = report['date'].replace(year=year)
+    except ValueError:  # 29 February
+        return False
+    printed = date + datetime.timedelta(days=1) if date.hour < BUSINESS_DAY_START_HOUR else date
+    if not strip_polish(report['date_str']).startswith(WEEKDAYS[printed.weekday()]):
+        return False
+    report['date'] = date
+    return True
+
+
+def same_sheet(a: dict, b: dict) -> bool:
+    """Two photos of one hours sheet: the name is read nearly alike ('Łapiński' / 'Łapuszyński') and the same days are worked."""
+    x, y = strip_polish(a['name']).split(), strip_polish(b['name']).split()
+    ratio = lambda p, q: SequenceMatcher(None, p, q).ratio()
+    if len(x) < 2 or len(y) < 2 or ratio(x[0], y[0]) < 0.8 or ratio(x[-1], y[-1]) < 0.6:
+        return False
+    days_a, days_b = ({d['day'] for d in h['data'] if d['hours_decimal']} for h in (a, b))
+    return len(days_a & days_b) >= 0.8 * len(days_a | days_b)
+
+
+def merge_names(hours_data: list) -> list:
+    """Gives a second photo of a sheet, read with a different name, the first read's name. Returns (file, note) for the email."""
+    kept, notes = [], []
+    for h in hours_data:
+        match = next((k for k in kept if k['name'] != h['name'] and same_sheet(k, h)), None)
+        if match:
+            notes.append((h['file'], f"read as {h['name']}, looks like the same sheet as {match['file']} - merged into {match['name']}, please verify"))
+            h['name'] = match['name']
+        else:
+            kept.append(h)
+    return notes
 
 
 def coverage_gaps(reports: list, hours_data: list) -> tuple:
@@ -174,7 +232,9 @@ def main_handler(request):
 
 
 if __name__ == "__main__":
-    sheet_name, reports, hours_data, failed = run_pipeline()
+    # python main.py [YYYY-MM] - re-runs a given month, default previous month
+    target = datetime.datetime.strptime(sys.argv[1], "%Y-%m") if len(sys.argv) > 1 else None
+    sheet_name, reports, hours_data, failed = run_pipeline(target)
     for name, reason in failed:
         print(f"FAILED: {name}: {reason}")
     no_report, no_hours = coverage_gaps(reports, hours_data)

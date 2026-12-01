@@ -1,8 +1,6 @@
 import smtplib
-import os
 from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
-from email.utils import formatdate
+from email.utils import formatdate, make_msgid
 from config import SMTP_SERVER, SMTP_PORT, SENDER_EMAIL, RECEIVER_EMAIL, EMAIL_PASSWORD
 
 class EmailService:
@@ -14,13 +12,6 @@ class EmailService:
             return
 
         try:
-            msg = MIMEMultipart('alternative')
-            msg['From'] = SENDER_EMAIL
-            msg['To'] = RECEIVER_EMAIL
-            msg['Subject'] = subject
-            msg['Date'] = formatdate(localtime=True)
-            msg['Message-ID'] = f"<{os.urandom(16).hex()}@{SENDER_EMAIL.split('@')[-1]}>"
-
             html = f"""
             <html>
                 <body style="font-family: Arial, sans-serif; line-height: 1.6;">
@@ -32,7 +23,12 @@ class EmailService:
             </html>
             """
 
-            msg.attach(MIMEText(html, 'html'))
+            msg = MIMEText(html, 'html')
+            msg['From'] = SENDER_EMAIL
+            msg['To'] = RECEIVER_EMAIL
+            msg['Subject'] = subject
+            msg['Date'] = formatdate(localtime=True)
+            msg['Message-ID'] = make_msgid(domain=SENDER_EMAIL.split('@')[-1])
 
             smtp_cls = smtplib.SMTP_SSL if SMTP_PORT == 465 else smtplib.SMTP
             with smtp_cls(SMTP_SERVER, SMTP_PORT, timeout=30) as server:

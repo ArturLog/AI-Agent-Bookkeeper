@@ -91,5 +91,5 @@ pip install -r requirements.txt
 7. Run the pipeline
 
 ```bash
-python main.py
+python main.py            # previous month; `python main.py 2026-09` re-runs a given month
 ```

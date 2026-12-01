@@ -33,8 +33,7 @@ resource "google_project_service" "default" {
         "drive.googleapis.com",
         "vision.googleapis.com",
         "storage.googleapis.com",
-        "sheets.googleapis.com",
-        "aiplatform.googleapis.com"
+        "sheets.googleapis.com"
     ])
 
     service = each.key
@@ -132,7 +131,6 @@ resource "google_storage_bucket_object" "zip_object" {
   name   = "source-${data.archive_file.source_zip.output_md5}.zip"
   bucket = google_storage_bucket.source_bucket.name
   source = data.archive_file.source_zip.output_path
-  depends_on = [google_storage_bucket.source_bucket]
 }
 
 # Cloud Function
@@ -154,7 +152,7 @@ resource "google_cloudfunctions2_function" "reminder_function" {
 
   service_config {
     max_instance_count = 1
-    available_memory   = "256M"
+    available_memory   = "512M"
     timeout_seconds    = 1800
     service_account_email = google_service_account.agent_sa.email
 

@@ -47,9 +47,9 @@ class SheetsService:
 
         rows = [["Day", "Tips", "Netto 23%", "Netto 8%", "Total Netto"] + employees]
         for day in range(1, 32):
-            # The same report photographed twice is counted once
-            day_reports = {(r['date_str'], r['netto_sum'], r['tips']): r for r in reports if r['date'].day == day}.values()
-            row = [day] + [sum(r[k] for r in day_reports) for k in ('tips', 'netto_23', 'netto_8', 'netto_sum')]
+            # The same report photographed twice is counted once; the printed time identifies it better than date_str
+            day_reports = {(r['date'], r['netto_sum']): r for r in reports if r['date'].day == day}.values()
+            row = [day] + [round(sum(r[k] for r in day_reports), 2) for k in ('tips', 'netto_23', 'netto_8', 'netto_sum')]
             row += [hours.get((name, day), 0.0) for name in employees]
             if any(v > 0 for v in row[1:]):
                 rows.append(row)
