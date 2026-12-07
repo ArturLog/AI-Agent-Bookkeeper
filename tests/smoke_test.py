@@ -88,9 +88,10 @@ svc = mock.MagicMock()
 svc.spreadsheets.return_value.get.return_value.execute.return_value = {"sheets": [{"properties": {"title": name, "sheetId": 7}}]}
 with mock.patch.object(sheets_service, "build", return_value=svc), mock.patch("google.auth.default", return_value=(None, None)):
     dup = {"name": "JAN KOWALSKI", "data": [{"day": 5, "hours_decimal": 11.42}]}
-    sheets_service.SheetsService("sid").update_monthly_sheet(name, reports[:1], [dup, dup])   # same sheet photographed twice
+    off = {"name": "ANNA NOWAK", "data": [{"day": 5, "hours_decimal": 0.0}]}   # didn't work that day
+    sheets_service.SheetsService("sid").update_monthly_sheet(name, reports[:1], [dup, dup, off])   # same sheet photographed twice
 rows = svc.spreadsheets.return_value.values.return_value.update.call_args.kwargs["body"]["values"]
-assert rows == [["Day", "Tips", "Netto 23%", "Netto 8%", "Total Netto", "JAN KOWALSKI"], [5, 463.0, 16825.2, 6376.85, 23202.05, 11.42]], rows
+assert rows == [["Day", "Tips", "Netto 23%", "Netto 8%", "Total Netto", "ANNA NOWAK", "JAN KOWALSKI"], [5, 463.0, 16825.2, 6376.85, 23202.05, "", 11.42]], rows
 sheet = lambda name, days: {"name": name, "data": [{"day": d, "hours_decimal": 8.0} for d in days]}
 assert main.same_sheet(sheet("Szymon Łapiński", [1, 2, 3, 4, 5]), sheet("SZYMON ŁAPUSZYŃSKI", [1, 2, 3, 4, 5]))
 assert main.same_sheet(sheet("Konrad Kalicki", range(1, 11)), sheet("Konrad Kelich", range(1, 10)))   # one day misread

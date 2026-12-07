@@ -50,8 +50,8 @@ class SheetsService:
             # The same report photographed twice is counted once; the printed time identifies it better than date_str
             day_reports = {(r['date'], r['netto_sum']): r for r in reports if r['date'].day == day}.values()
             row = [day] + [round(sum(r[k] for r in day_reports), 2) for k in ('tips', 'netto_23', 'netto_8', 'netto_sum')]
-            row += [hours.get((name, day), 0.0) for name in employees]
-            if any(v > 0 for v in row[1:]):
+            row += [hours.get((name, day)) or "" for name in employees]   # no hours -> blank cell, not 0
+            if any(row[1:]):
                 rows.append(row)
 
         body = {'values': rows}
