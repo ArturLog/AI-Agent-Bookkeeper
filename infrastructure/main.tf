@@ -30,7 +30,6 @@ resource "google_project_service" "default" {
         "run.googleapis.com",
         "secretmanager.googleapis.com",
         "cloudbuild.googleapis.com",
-        "drive.googleapis.com",
         "vision.googleapis.com",
         "storage.googleapis.com",
         "sheets.googleapis.com"
