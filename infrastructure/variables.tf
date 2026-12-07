@@ -28,7 +28,7 @@ variable "email_receiver" {
   type          = string
 }
 
-variable "google_drive_folder_id" {
+variable "uploads_bucket" {
   type          = string
 }
 

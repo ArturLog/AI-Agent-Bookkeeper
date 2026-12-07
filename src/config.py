@@ -3,7 +3,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-GOOGLE_DRIVE_FOLDER_ID = os.getenv("GOOGLE_DRIVE_FOLDER_ID")
+UPLOADS_BUCKET = os.getenv("UPLOADS_BUCKET")
 DATA_BUCKET = os.getenv("DATA_BUCKET")
 SMTP_SERVER = os.getenv("SMTP_SERVER")
 SMTP_PORT = int(os.getenv("SMTP_PORT") or 587)
@@ -17,7 +17,7 @@ SHIFT_HOURS = "shift-hours"
 SHIFT_REPORT = "shift-report"
 UNCATEGORIZED = "uncategorized"
 
-REQUIRED = ["GOOGLE_DRIVE_FOLDER_ID", "DATA_BUCKET", "SMTP_SERVER", "SENDER_EMAIL",
+REQUIRED = ["UPLOADS_BUCKET", "DATA_BUCKET", "SMTP_SERVER", "SENDER_EMAIL",
             "RECEIVER_EMAIL", "EMAIL_PASSWORD", "SPREADSHEET_ID", "GEMINI_API_KEY"]
 
 

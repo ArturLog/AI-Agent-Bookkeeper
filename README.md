@@ -2,7 +2,7 @@
 
 ## Objective of the project:
 
-Automate monthly bookkeeping for a local business by processing ~30 images of daily sales reports and handwritten employee hour sheets received via Google Drive. Uses AI-powered OCR to digitize data, extract financial metrics and hours worked, aggregate into a structured Google Sheet, and send email notifications with results.
+Automate monthly bookkeeping for a local business by processing ~30 images of daily sales reports and handwritten employee hour sheets uploaded on the portfolio's `/books` page. Uses AI-powered OCR to digitize data, extract financial metrics and hours worked, aggregate into a structured Google Sheet, and send email notifications with results.
 
 ## Initial Project Setup
 

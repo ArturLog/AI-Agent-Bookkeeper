@@ -162,7 +162,7 @@ resource "google_cloudfunctions2_function" "reminder_function" {
       SENDER_EMAIL           = var.agent_email
       RECEIVER_EMAIL         = var.email_receiver
       DATA_BUCKET            = google_storage_bucket.data_bucket.name
-      GOOGLE_DRIVE_FOLDER_ID = var.google_drive_folder_id
+      UPLOADS_BUCKET         = var.uploads_bucket
       SPREADSHEET_ID         = var.spreadsheet_id
     }
 
@@ -193,8 +193,8 @@ resource "google_cloud_run_service_iam_member" "invoker_permission" {
 # Cloud Scheduler
 resource "google_cloud_scheduler_job" "monthly_trigger" {
   name             = "monthly-reminder-trigger"
-  description      = "Triggers monthly reminder on 1st of month at 9am"
-  schedule         = "0 9 1 * *"
+  description      = "Triggers the monthly run on the 4th at 9am, so late uploads for the previous month make it in"
+  schedule         = "0 9 4 * *"
   time_zone        = "America/Chicago"
   attempt_deadline = "1800s"
 

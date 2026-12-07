@@ -1,6 +1,6 @@
 import io, json, os, sys, datetime
 from unittest import mock
-os.environ.update(GOOGLE_DRIVE_FOLDER_ID="f", DATA_BUCKET="b", SMTP_SERVER="s", SENDER_EMAIL="a@x", RECEIVER_EMAIL="r@x", EMAIL_PASSWORD="p", SPREADSHEET_ID="sid", GEMINI_API_KEY="k", SMTP_PORT="")
+os.environ.update(UPLOADS_BUCKET="u", DATA_BUCKET="b", SMTP_SERVER="s", SENDER_EMAIL="a@x", RECEIVER_EMAIL="r@x", EMAIL_PASSWORD="p", SPREADSHEET_ID="sid", GEMINI_API_KEY="k", SMTP_PORT="")
 # Offline end-to-end check: Google APIs and Gemini are mocked. Run: python tests/smoke_test.py
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from PIL import Image
@@ -34,8 +34,9 @@ files = [{"id": "1", "name": "IMG_1.HEIC", "mimeType": "image/heic"}, {"id": "2"
          {"id": "9", "name": "lastyear.jpg", "mimeType": "image/jpeg"}]
 cats = {"1": "shift-report", "2": "shift-hours", "3": "uncategorized", "4": "shift-hours", "5": "shift-hours", "7": "shift-report", "8": "shift-hours", "9": "shift-report"}
 current = {}
-drive_downloads = []
-drive = mock.Mock(list_images=lambda: files, download_file=lambda fid: drive_downloads.append(fid) or current.update(fid=fid) or buf.getvalue())
+downloads, listed_months = [], []
+uploads = mock.Mock(list_images=lambda month: listed_months.append(month) or files,
+                    download_file=lambda fid: downloads.append(fid) or current.update(fid=fid) or buf.getvalue())
 vision = mock.Mock(categorize_image=lambda c: cats[current["fid"]])
 storage = mock.Mock(find_file_in_month=mock.Mock(return_value=None))
 def gen(**kwargs):
@@ -43,7 +44,7 @@ def gen(**kwargs):
     return mock.Mock(text=json.dumps(reply) + "\n}")   # trailing junk, as Gemini sometimes emits
 sheets = mock.Mock()
 def run():
-    with mock.patch.object(main, "DriveService", return_value=drive), mock.patch.object(main, "VisionService", return_value=vision), \
+    with mock.patch.object(main, "UploadsService", return_value=uploads), mock.patch.object(main, "VisionService", return_value=vision), \
          mock.patch.object(main, "StorageService", return_value=storage), mock.patch.object(main, "SheetsService", return_value=sheets), \
          mock.patch("google.genai.Client") as GM:
         GM.return_value.models.generate_content.side_effect = gen
@@ -55,7 +56,8 @@ assert reports[0]["netto_sum"] == 23202.05 and reports[0]["date"].day == 5, repo
 assert hours[0]["name"] == "Jan Kowalski"
 assert hours[0]["data"] == [{"day": 5, "hours_raw": "11/25", "hours_decimal": 11.42}, {"day": 6, "hours_raw": "", "hours_decimal": 0.0}]
 assert [h["name"] for h in hours] == ["Jan Kowalski", "Anna Nowak", "Jan Kowalski"], hours   # old month dropped, bad total kept, name merged
-assert "6" not in drive_downloads, "duplicate upload processed"
+assert "6" not in downloads, "duplicate upload processed"
+assert listed_months[0] == f"{target:%Y-%m}", listed_months
 assert reports[1]["date"] == datetime.datetime(target.year, target.month, 8, 23, 0), reports
 assert failed[0] == ("cat.png", "not recognized as shift report or hours sheet")
 assert failed[1][0] == "old.jpg" and "skipped" in failed[1][1], failed
@@ -94,4 +96,18 @@ assert main.same_sheet(sheet("Szymon Łapiński", [1, 2, 3, 4, 5]), sheet("SZYMO
 assert main.same_sheet(sheet("Konrad Kalicki", range(1, 11)), sheet("Konrad Kelich", range(1, 10)))   # one day misread
 assert not main.same_sheet(sheet("Kasia Nowak", [1, 2, 3]), sheet("Basia Nowak", [3, 4, 5]))   # similar names, different people
 assert not main.same_sheet(sheet("Ewa Alferowicz", [1, 2]), sheet("Olga Alferowicz", [1, 2]))
+# Must match the path the portfolio's /books page writes: bookkeeper/{YYYY-MM}/{timestamp}-{id}-{name}
+from services import uploads_service
+with mock.patch.object(uploads_service.storage, "Client") as client:
+    client.return_value.list_blobs.return_value = [mock.Mock(md5_hash="m")]
+    client.return_value.list_blobs.return_value[0].name = "bookkeeper/2026-11/1765000000000-ab12cd34-IMG_0001.jpg"
+    listed = uploads_service.UploadsService().list_images("2026-11")
+assert client.return_value.list_blobs.call_args.kwargs["prefix"] == "bookkeeper/2026-11/"
+assert listed == [{"id": "bookkeeper/2026-11/1765000000000-ab12cd34-IMG_0001.jpg", "name": "1765000000000-ab12cd34-IMG_0001.jpg", "md5Checksum": "m"}], listed
+
+# ?month= is validated before anything runs or emails go out
+with mock.patch.object(main, "EmailService") as email:
+    assert main.main_handler(mock.Mock(args={"month": "2026-13"}))[1] == 400
+    email.assert_not_called()
+
 print("SMOKE OK")
