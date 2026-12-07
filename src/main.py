@@ -6,7 +6,7 @@ from difflib import SequenceMatcher
 import functions_framework
 from dateutil.relativedelta import relativedelta
 from config import validate_config, SHIFT_HOURS, SHIFT_REPORT, UNCATEGORIZED, SPREADSHEET_ID
-from services import DriveService, VisionService, LLMService, StorageService, EmailService, SheetsService
+from services import UploadsService, VisionService, LLMService, StorageService, EmailService, SheetsService
 from services.llm_service import BUSINESS_DAY_START_HOUR
 from services.vision_service import strip_polish
 from utils.parser import to_jpeg
@@ -23,22 +23,22 @@ class PipelineProcessor:
     def __init__(self, target: datetime.datetime):
         self.target = target
         self.month_year = target.strftime("%B%Y").lower()
-        self.drive = DriveService()
+        self.uploads = UploadsService()
         self.vision = VisionService()
         self.llm = LLMService()
         self.storage = StorageService()
         self.failed = []  # (file_name, reason) for files skipped or needing review
 
     def run(self) -> list:
-        print("Starting ingestion from Google Drive...")
-        files = self.drive.list_images()
+        print(f"Starting ingestion of {self.target:%Y-%m} uploads...")
+        files = self.uploads.list_images(f"{self.target:%Y-%m}")
 
         if not files:
             print("No image files found.")
             return []
 
         all_results = []
-        seen = set()  # the same photo is often uploaded to Drive twice
+        seen = set()  # the same photo is often uploaded twice
 
         for file in files:
             file_id, file_name = file['id'], file['name']
@@ -49,7 +49,7 @@ class PipelineProcessor:
             print(f"Processing: {file_name}")
 
             try:
-                content = to_jpeg(self.drive.download_file(file_id))
+                content = to_jpeg(self.uploads.download_file(file_id))
                 upload_filename = os.path.splitext(file_name)[0].lower() + '.jpeg'
                 existing_path = self.storage.find_file_in_month(upload_filename, self.month_year)
 
@@ -165,7 +165,7 @@ def merge_names(hours_data: list) -> list:
 def coverage_gaps(reports: list, hours_data: list) -> tuple:
     """
     Returns (days with hours but no report, days with a report but no hours).
-    Either usually means a photo is missing from the Drive folder.
+    Either usually means a photo is missing from the uploads.
     """
     worked = {s['day'] for h in hours_data for s in h['data'] if s['hours_decimal']}
     reported = {r['date'].day for r in reports}
@@ -180,6 +180,13 @@ def format_days(days: list) -> str:
 
 @functions_framework.http
 def main_handler(request):
+    # ?month=YYYY-MM re-runs a given month, default previous month
+    month = request.args.get('month')
+    try:
+        target = datetime.datetime.strptime(month, "%Y-%m") if month else None
+    except ValueError:
+        return f"Invalid month {month!r}, expected YYYY-MM", 400
+
     email_notifier = EmailService()
     try:
         print("Pipeline triggered.")
@@ -188,7 +195,7 @@ def main_handler(request):
             message_body="The <b>Automated Financial Agent</b> has started the monthly process."
         )
 
-        sheet_name, reports, hours_data, failed = run_pipeline()
+        sheet_name, reports, hours_data, failed = run_pipeline(target)
 
         failed_html = ""
         if failed:
